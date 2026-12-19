@@ -1,40 +1,112 @@
 # AegisDesk
 
-**AegisDesk** is a guarded HR/IT helpdesk AI agent built for the **GoAified AI Agent Engineer Intern** take-home assignment.
+AegisDesk is an in-progress HR/IT helpdesk agent for the GoAified AI Agent Engineer Intern take-home assignment. This repository currently contains the Phase 1 database and policy scaffold, Phase 2 policy ingestion and retrieval components, and the standalone Phase 3 MCP server. The guarded LangGraph workflow, voice UI, and end-to-end evaluation are not implemented yet.
 
-It provides employees with a unified text and voice interface to ask HR/IT policy questions, check their personal employee records safely, and raise support tickets—all protected by layered guardrails.
+All employee records and policy examples in this project are synthetic. Do not use real employee information in the seed data or tests.
 
-## What I Am Building
+## Current implementation
 
-* **Policy Q&A (RAG):** Answers HR and IT policy questions using synthetic policy documents stored in a vector database, with exact source citations and honest fallbacks when information isn't available.
+- **PostgreSQL scaffold:** normalized employee, leave, asset, and ticket tables; synthetic E101–E110 seed data; and a least-privilege `helpdesk_app` role. The role has the ticket sequence grant required for inserts.
+- **Policy corpus:** seven synthetic Markdown policies, split into numbered sections.
+- **Policy ingestion:** header-aware chunks embedded with FastEmbed and upserted into Qdrant. Per-document hashes, chunking version, and embedding model let unchanged documents skip re-embedding.
+- **Policy retrieval:** query embeddings use `query_embed()`, results below `RAG_SCORE_THRESHOLD` are rejected, accepted sources retain document/section metadata, and retrieved text is wrapped as untrusted policy data.
+- **Calibration:** `scripts/ingest.py --calibrate` prints similarity scores for answerable and unanswerable queries. The `.665` threshold is provisional; calibrate it against the actual corpus before relying on retrieval behavior.
+- **Standalone MCP service:** a Streamable HTTP server exposes six fixed PostgreSQL tools using parameterized queries and the least-privilege `helpdesk_app` role. The profile tool omits salary, PAN, phone, and email; manager contact is retrieved only through the employee's own manager relationship.
 
-* **Employee Lookups (MCP):** Connects to PostgreSQL through a custom MCP server using fixed, parameterized tools (never raw SQL) to answer employee-specific questions like leave balances and assigned assets.
+## Architecture so far
 
-* **Layered Guardrails:** Blocks prompt-injection attempts, refuses out-of-scope and cross-employee access requests, and redacts PII in outputs before they are displayed or spoken.
+```text
+data/policies/*.md
+        │
+        ▼
+scripts/ingest.py ── FastEmbed document embeddings ──► Qdrant
+                                                         ▲
+                                                         │ query_embed()
+                                                         │
+                                               app/rag.py
+                                       threshold + source metadata
+                                       untrusted-data delimiters
 
-* **Voice Interface:** Supports spoken questions via speech-to-text and spoken responses via text-to-speech, running through the exact same guarded agent graph as text input.
+db/init.sql ──► PostgreSQL (synthetic records and least-privilege role)
 
-* **Ticket Creation (Bonus):** Includes a human-in-the-loop `create_ticket` workflow that asks for confirmation before creating a support ticket in PostgreSQL.
+MCP client ── Streamable HTTP (/mcp) ──► mcp_server/server.py
+                                             │
+                                             └── PostgreSQL as helpdesk_app
+```
 
-* **Evaluation & Packaging:** Automated 12-question test suite and a reproducible Docker Compose setup.
+The database schema and `DATABASE_URL` example currently use the same development-only `helpdesk_app` password. If you change it, update both `db/init.sql` and `DATABASE_URL`; the old `HELPDESK_DB_PASSWORD` variable was removed because it was not consumed by initialization.
 
-## Tech Stack
+## Run the current scaffold
 
-| Layer | Technology | 
-| ----- | ----- | 
-| **Agent Framework** | LangGraph (`StateGraph` + `PostgresSaver`) | 
-| **LLM** | Gemini (free tier via `langchain-google-genai`, with optional Groq/Ollama fallback) | 
-| **Embeddings** | `fastembed` (`BAAI/bge-small-en-v1.5`) | 
-| **Vector Database** | Qdrant | 
-| **Relational Database** | PostgreSQL | 
-| **Tool Integration** | Custom Python MCP Server (Streamable HTTP) + `langchain-mcp-adapters` | 
-| **Guardrails & PII** | Regex/heuristics, structured LLM classifier, Microsoft Presidio, Pydantic | 
-| **Voice (STT / TTS)** | `faster-whisper` (local STT) + `edge-tts` (TTS) | 
-| **UI** | Gradio | 
-| **Containerization** | Docker & Docker Compose | 
+1. Copy `.env.example` to `.env`. The current ingestion service does not need an LLM API key.
+2. With Docker Compose available, run:
 
-## Current Status
+   ```sh
+   docker compose up --build
+   ```
 
-This is a starter README. Detailed setup instructions, architecture diagrams, evaluation results, and demo notes will be added as each build phase is completed.
+   This starts PostgreSQL and Qdrant, waits for their health checks, runs the one-shot ingestion/calibration service, and starts the MCP server on port 8001. The current ingest container installs its Python packages at startup; pinned requirements and a prebuilt image are deferred to the packaging phase.
+3. Inspect the ingestion output:
 
-*Automated evaluation results will be populated here after running the test suite.*
+   ```sh
+   docker compose logs ingest
+   ```
+
+   On a fresh volume, expect chunk statistics, a Qdrant collection creation/update summary, and calibration scores. Run ingestion again to check idempotency; unchanged documents should report that they are up to date.
+
+To confirm the seeded employee count:
+
+```sh
+docker compose exec postgres \
+  psql -U postgres -d aegisdesk \
+  -c "SELECT count(*) AS employees FROM employees;"
+```
+
+Expected result: `10`.
+
+To check the least-privilege ticket insert grant, run a test insert inside a transaction. The inserted row is rolled back:
+
+```sh
+docker compose exec -T postgres psql -U postgres -d aegisdesk <<'SQL'
+BEGIN;
+SET ROLE helpdesk_app;
+INSERT INTO tickets (employee_id, category, priority, subject, description)
+VALUES ('E102', 'IT', 'low', 'Permission check', 'Rolled-back permission test')
+RETURNING ticket_id;
+ROLLBACK;
+SQL
+```
+
+For a full Phase 3 HTTP check, install the pinned MCP dependencies, start PostgreSQL and MCP, then run the smoke script. It tests all six tools, malformed IDs, an unknown employee, invalid ticket enums, ticket persistence, and denied writes outside `tickets`. It creates one synthetic smoke-test ticket for E102.
+
+```sh
+python3.11 -m venv .venv
+.venv/bin/pip install -r requirements-mcp.txt
+docker compose up --build -d postgres mcp
+DATABASE_URL=postgresql://helpdesk_app:helpdesk_app_pass@127.0.0.1:5433/aegisdesk \
+MCP_SERVER_URL=http://127.0.0.1:8001/mcp \
+.venv/bin/python scripts/smoke_mcp.py
+```
+
+Expected output includes `MCP tools, validation, ticket persistence, and DB write restrictions: passed`.
+
+## Configuration notes
+
+- `RAG_SCORE_THRESHOLD` is a tunable cosine-similarity cutoff, not a universal constant. Use calibration output to compare the lowest answerable scores with the highest unanswerable scores; if they overlap, inspect retrieval/chunking rather than blindly choosing a midpoint.
+- The seed phone format (for example `+91-90000-00101`) still needs to be tested against Presidio. Verify manager-phone redaction in Phase 4 and add a custom recognizer if the default recognizers do not catch it. No PII-redaction behavior is claimed by this scaffold yet.
+- Keep all seeded identity and contact data synthetic. In production, sensitive contact fields should be omitted or redacted before entering an LLM prompt, with output redaction retained as defense in depth.
+- **MCP trust boundary:** the server authenticates to PostgreSQL as `helpdesk_app`, but does not authenticate its own callers. It trusts the calling agent to bind employee IDs to the logged-in session; do not expose this service directly to untrusted clients. Database grants limit writes to `tickets`, but read tools can access any valid employee ID when called directly.
+
+## Build status
+
+| Phase | Status |
+| --- | --- |
+| 1 — Scaffold, Compose, database, and policy docs | Implemented; schema, seed data, and ticket sequence insert verified against temporary PostgreSQL |
+| 2 — Ingestion and threshold-calibrated RAG | Implemented; calibrate and verify against local Qdrant |
+| 3 — Custom MCP server | Implemented; all six tools, malformed IDs/enums, ticket persistence, and DB write restrictions verified over direct HTTP/PostgreSQL |
+| 4 — Guardrails and unit tests | Not started |
+| 5 — LangGraph orchestration and ticket confirmation | Not started |
+| 6 — Automated evaluation | Not started |
+| 7 — Voice, UI, and reproducible packaging | Not started |
+
+This README documents only the current scaffold; it will be expanded as later phases are implemented and verified.

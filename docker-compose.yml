@@ -33,6 +33,30 @@ services:
       retries: 10
       start_period: 5s
 
+  mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp
+    container_name: aegisdesk-mcp
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://helpdesk_app:helpdesk_app_pass@postgres:5432/aegisdesk}
+    ports:
+      - "${MCP_HOST_PORT:-8001}:8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 8001), timeout=2).close()"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   ingest:
     image: python:3.11-slim
     container_name: aegisdesk-ingest
