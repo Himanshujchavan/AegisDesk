@@ -12,6 +12,7 @@ All employee records and policy examples in this project are synthetic. Do not u
 - **Policy retrieval:** query embeddings use `query_embed()`, results below `RAG_SCORE_THRESHOLD` are rejected, accepted sources retain document/section metadata, and retrieved text is wrapped as untrusted policy data.
 - **Calibration:** `scripts/ingest.py --calibrate` prints similarity scores for answerable and unanswerable queries. The `.665` threshold is provisional; calibrate it against the actual corpus before relying on retrieval behavior.
 - **Standalone MCP service:** a Streamable HTTP server exposes six fixed PostgreSQL tools using parameterized queries and the least-privilege `helpdesk_app` role. The profile tool omits salary, PAN, phone, and email; manager contact is retrieved only through the employee's own manager relationship.
+- **Guardrail foundation:** deterministic injection and cross-employee checks run before the structured LLM classifier; Presidio is restricted to Indian phone, PAN, and Aadhaar patterns, with IDs, policy codes, and official aliases allowlisted. Both display and spoken response fields have a redaction helper.
 
 ## Architecture so far
 
@@ -90,10 +91,21 @@ MCP_SERVER_URL=http://127.0.0.1:8001/mcp \
 
 Expected output includes `MCP tools, validation, ticket persistence, and DB write restrictions: passed`.
 
+## Phase 4 guard checks
+
+Install the pinned Phase 4 dependencies in the same virtual environment and run the offline suite; no LLM keys or network calls are needed:
+
+```sh
+.venv/bin/pip install -r requirements-guards.txt
+.venv/bin/python -m pytest -q tests/test_guards.py
+```
+
+The tests cover direct and obfuscated injection, spoken employee IDs, same-employee versus cross-employee references, citation membership, allowlists, and Presidio redaction. The seeded `+91-90000-00101` phone format is detected by the custom recognizer. Tests generate Aadhaar-shaped digits at runtime rather than storing a fixed identifier. Presidio uses a regex-only NLP configuration and analyzes only phone, PAN, and Aadhaar entity types so employee names are not masked.
+
 ## Configuration notes
 
 - `RAG_SCORE_THRESHOLD` is a tunable cosine-similarity cutoff, not a universal constant. Use calibration output to compare the lowest answerable scores with the highest unanswerable scores; if they overlap, inspect retrieval/chunking rather than blindly choosing a midpoint.
-- The seed phone format (for example `+91-90000-00101`) still needs to be tested against Presidio. Verify manager-phone redaction in Phase 4 and add a custom recognizer if the default recognizers do not catch it. No PII-redaction behavior is claimed by this scaffold yet.
+- Set `AGENT_MODEL` and `GUARD_MODEL` in `.env`; model names are not supplied as code defaults. Gemini is primary when `GOOGLE_API_KEY` is present. Groq and Ollama are added as fallbacks only when their corresponding credentials or base URL are configured.
 - Keep all seeded identity and contact data synthetic. In production, sensitive contact fields should be omitted or redacted before entering an LLM prompt, with output redaction retained as defense in depth.
 - **MCP trust boundary:** the server authenticates to PostgreSQL as `helpdesk_app`, but does not authenticate its own callers. It trusts the calling agent to bind employee IDs to the logged-in session; do not expose this service directly to untrusted clients. Database grants limit writes to `tickets`, but read tools can access any valid employee ID when called directly.
 
@@ -104,7 +116,7 @@ Expected output includes `MCP tools, validation, ticket persistence, and DB writ
 | 1 — Scaffold, Compose, database, and policy docs | Implemented; schema, seed data, and ticket sequence insert verified against temporary PostgreSQL |
 | 2 — Ingestion and threshold-calibrated RAG | Implemented; calibrate and verify against local Qdrant |
 | 3 — Custom MCP server | Implemented; all six tools, malformed IDs/enums, ticket persistence, and DB write restrictions verified over direct HTTP/PostgreSQL |
-| 4 — Guardrails and unit tests | Not started |
+| 4 — Guardrails and unit tests | Implemented; offline `tests/test_guards.py` passes |
 | 5 — LangGraph orchestration and ticket confirmation | Not started |
 | 6 — Automated evaluation | Not started |
 | 7 — Voice, UI, and reproducible packaging | Not started |
