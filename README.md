@@ -1,4 +1,4 @@
-# AegisDesk# AegisDesk
+# AegisDesk
 
 **AegisDesk** is a guarded HR/IT helpdesk AI agent built for the **GoAified AI Agent Engineer Intern** take-home assignment.
 
