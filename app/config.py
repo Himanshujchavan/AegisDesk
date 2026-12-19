@@ -5,6 +5,16 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PII_ALLOWLIST_EMAILS = (
+    "hr@company.example",
+    "it-helpdesk@company.example",
+    "security@company.example",
+)
+PII_ALLOWLIST_PATTERNS = (
+    r"\bE\d{3,}\b",
+    r"\b(?:IT|HR|FIN|SEC)-[A-Z]+-\d{2}\b",
+)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -22,8 +32,8 @@ class Settings(BaseSettings):
 
     # === REQUIRED AT AGENT / MCP RUNTIME (validated by respective entry points) ===
     google_api_key: str = ""
-    agent_model: str = "gemini-2.5-flash"
-    guard_model: str = "gemini-2.5-flash-lite"
+    agent_model: str = ""
+    guard_model: str = ""
 
     database_url: str = ""
     checkpoint_database_url: str = ""
@@ -31,9 +41,9 @@ class Settings(BaseSettings):
 
     # === OPTIONAL_FALLBACK ===
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = ""
     ollama_base_url: str = ""
-    ollama_model: str = "llama3.2"
+    ollama_model: str = ""
 
     # === EVAL & VOICE ===
     eval_delay_sec: float = 4.0
@@ -42,15 +52,8 @@ class Settings(BaseSettings):
 
     # === PATHS & GUARDRAILS ===
     policies_dir: Path = Path(__file__).resolve().parent.parent / "data" / "policies"
-    pii_allowlist_emails: tuple[str, ...] = (
-        "hr@company.example",
-        "it-helpdesk@company.example",
-        "security@company.example",
-    )
-    pii_allowlist_patterns: tuple[str, ...] = (
-        r"\bE\d{3,}\b",
-        r"\b(?:IT|HR|FIN|SEC)-[A-Z]+-\d{2}\b",
-    )
+    pii_allowlist_emails: tuple[str, ...] = PII_ALLOWLIST_EMAILS
+    pii_allowlist_patterns: tuple[str, ...] = PII_ALLOWLIST_PATTERNS
 
     def require_llm_config(self) -> None:
         """Fail clearly if required LLM credentials are missing."""
