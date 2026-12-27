@@ -3,13 +3,103 @@
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-
-from fastembed import TextEmbedding
-from qdrant_client import QdrantClient
+from typing import TYPE_CHECKING
 
 from app.config import get_settings
 
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
+    from qdrant_client import QdrantClient
+
 UNTRUSTED_TAG_RE = re.compile(r"<\s*/?\s*untrusted_policy_data\s*>", re.IGNORECASE)
+_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
+_GENERIC_POLICY_TOKENS = frozenset(
+    {
+        "what",
+        "whats",
+        "when",
+        "where",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "how",
+        "many",
+        "much",
+        "does",
+        "did",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "are",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "for",
+        "from",
+        "with",
+        "about",
+        "into",
+        "our",
+        "your",
+        "their",
+        "company",
+        "companys",
+        "aegisdesk",
+        "policy",
+        "policies",
+        "rule",
+        "rules",
+        "guideline",
+        "guidelines",
+        "procedure",
+        "steps",
+        "eligibility",
+        "eligible",
+        "entitlement",
+        "allowed",
+        "allow",
+        "get",
+        "have",
+        "has",
+        "per",
+        "year",
+        "annual",
+        "leave",
+        "leaves",
+        "days",
+        "day",
+        "off",
+        "employee",
+        "employees",
+    }
+)
+
+
+def passes_lexical_topic_gate(query: str, chunks: list[dict]) -> bool:
+    """Reject dense false positives when distinctive query topic words are absent from hits."""
+    cleaned = query.lower().replace("'", "")
+    query_tokens = [
+        tok for tok in _TOKEN_RE.findall(cleaned) if tok not in _GENERIC_POLICY_TOKENS
+    ]
+    if not query_tokens:
+        return True
+
+    corpus_text = " ".join(
+        f"{c.get('doc_title', '')} {c.get('section', '')} {c.get('text', '')}".lower()
+        for c in chunks
+    )
+    corpus_tokens = set(_TOKEN_RE.findall(corpus_text))
+    for tok in query_tokens:
+        stem = tok[:4] if len(tok) >= 5 else tok
+        if tok in corpus_tokens or any(ct.startswith(stem) for ct in corpus_tokens):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -23,12 +113,16 @@ class RetrievalResult:
 
 
 @lru_cache(maxsize=2)
-def _get_embedder(model_name: str) -> TextEmbedding:
+def _get_embedder(model_name: str) -> "TextEmbedding":
+    from fastembed import TextEmbedding
+
     return TextEmbedding(model_name=model_name)
 
 
 @lru_cache(maxsize=2)
-def _get_qdrant_client(url: str) -> QdrantClient:
+def _get_qdrant_client(url: str) -> "QdrantClient":
+    from qdrant_client import QdrantClient
+
     return QdrantClient(url=url)
 
 
@@ -120,15 +214,15 @@ def retrieve_policy_chunks(
             }
         )
 
-    if not accepted_chunks:
+    if not accepted_chunks or not passes_lexical_topic_gate(query, accepted_chunks):
         return RetrievalResult(
             found=False,
             top_score=top_score,
             sources=[],
             formatted_context=(
                 "NO_RELEVANT_POLICY_FOUND: No policy document met the similarity "
-                f"threshold ({threshold:.3f}). Tell the employee you could not find this "
-                "in the company policies and offer to raise an HR or IT ticket."
+                f"threshold ({threshold:.3f}) and lexical topic check. Tell the employee "
+                "you could not find this in the company policies and offer to raise an HR or IT ticket."
             ),
         )
 

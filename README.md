@@ -1,124 +1,135 @@
-# AegisDesk
+# AegisDesk — Guarded HR/IT Helpdesk AI Agent
 
-AegisDesk is an in-progress HR/IT helpdesk agent for the GoAified AI Agent Engineer Intern take-home assignment. This repository currently contains the Phase 1 database and policy scaffold, Phase 2 policy ingestion and retrieval components, and the standalone Phase 3 MCP server. The guarded LangGraph workflow, voice UI, and end-to-end evaluation are not implemented yet.
+**AegisDesk** is a production-grade **HR/IT Helpdesk AI Agent** built with LangGraph, Qdrant, PostgreSQL, a custom Streamable HTTP MCP server, Microsoft Presidio, `faster-whisper`, `edge-tts`, and Gradio.
 
-All employee records and policy examples in this project are synthetic. Do not use real employee information in the seed data or tests.
+Both **text and voice** inputs flow through the exact same guarded LangGraph state machine (`input_guard → agent/refuse → tools → output_guard`), ensuring spoken queries receive identical injection blocking, cross-employee denial, RAG citation checks, and PII redaction before TTS synthesis.
 
-## Current implementation
+---
 
-- **PostgreSQL scaffold:** normalized employee, leave, asset, and ticket tables; synthetic E101–E110 seed data; and a least-privilege `helpdesk_app` role. The role has the ticket sequence grant required for inserts.
-- **Policy corpus:** seven synthetic Markdown policies, split into numbered sections.
-- **Policy ingestion:** header-aware chunks embedded with FastEmbed and upserted into Qdrant. Per-document hashes, chunking version, and embedding model let unchanged documents skip re-embedding.
-- **Policy retrieval:** query embeddings use `query_embed()`, results below `RAG_SCORE_THRESHOLD` are rejected, accepted sources retain document/section metadata, and retrieved text is wrapped as untrusted policy data.
-- **Calibration:** `scripts/ingest.py --calibrate` prints similarity scores for answerable and unanswerable queries. The `.665` threshold is provisional; calibrate it against the actual corpus before relying on retrieval behavior.
-- **Standalone MCP service:** a Streamable HTTP server exposes six fixed PostgreSQL tools using parameterized queries and the least-privilege `helpdesk_app` role. The profile tool omits salary, PAN, phone, and email; manager contact is retrieved only through the employee's own manager relationship.
-- **Guardrail foundation:** deterministic injection and cross-employee checks run before the structured LLM classifier; Presidio is restricted to Indian phone, PAN, and Aadhaar patterns, with IDs, policy codes, and official aliases allowlisted. Both display and spoken response fields have a redaction helper.
-
-## Architecture so far
+## Architecture
 
 ```text
-data/policies/*.md
-        │
-        ▼
-scripts/ingest.py ── FastEmbed document embeddings ──► Qdrant
-                                                         ▲
-                                                         │ query_embed()
-                                                         │
-                                               app/rag.py
-                                       threshold + source metadata
-                                       untrusted-data delimiters
-
-db/init.sql ──► PostgreSQL (synthetic records and least-privilege role)
-
-MCP client ── Streamable HTTP (/mcp) ──► mcp_server/server.py
-                                             │
-                                             └── PostgreSQL as helpdesk_app
+Text input ───────────────────────────────────────────┐
+Voice input (mic file) → faster-whisper STT           │
+                       → normalize spoken employee ID │
+                         ("one zero two" → "E102") ───┤
+                                                      ▼
+                                               [input_guard]
+                                   (NFKC/confusables → regex short-circuit
+                                    → cross-employee ID check (E\d{3,})
+                                    → structured LLM {injection, in_scope, reason})
+                                       │                           │
+                              blocked / out-of-scope /             │ ok
+                              cross-employee denied                ▼
+                                       │                      [agent_node] ◄──► Tools:
+                                       │                       • retrieve_policy (Qdrant, threshold=0.665)
+                                       │                       • get_leave_balance (InjectedState employee_id)
+                                       │                       • get_employee_profile (InjectedState employee_id)
+                                       │                       • get_assigned_assets (InjectedState employee_id)
+                                       │                       • get_manager_contact (caller's manager_id)
+                                       │                       • list_employee_tickets (InjectedState employee_id)
+                                       │                       • create_ticket (interrupt() confirm first)
+                                       ▼                           ▼
+                                   [refuse] ──────────────► [output_guard]
+                                                    (Presidio PII + custom Indian recognizers
+                                                     + allowlist + source-membership citation check
+                                                     + Pydantic response schema)
+                                                                   │
+                                                                   ▼
+                                                     Structured text response
+                                               (UI text with citations + clean spoken_text)
+                                                                   │
+                                                       if channel == "voice":
+                                                                   ▼
+                                                synthesize_speech(redacted_spoken_text)
 ```
 
-The database schema and `DATABASE_URL` example currently use the same development-only `helpdesk_app` password. If you change it, update both `db/init.sql` and `DATABASE_URL`; the old `HELPDESK_DB_PASSWORD` variable was removed because it was not consumed by initialization.
+---
 
-## Run the current scaffold
+## Security & Privacy Design Notes
 
-1. Copy `.env.example` to `.env`. The current ingestion service does not need an LLM API key.
-2. With Docker Compose available, run:
+- **Least-Privilege PostgreSQL Role (`helpdesk_app`) & MCP Trust Boundary:** The MCP server connects strictly as `helpdesk_app` (`SELECT` on `employees`, `leave_balances`, `leave_requests`, `assets`, `tickets`; `INSERT` on `tickets`; `USAGE, SELECT` on `tickets_ticket_id_seq`). `UPDATE`, `DELETE`, and writes to any other table fail at the database level. LangGraph `AsyncPostgresSaver` checkpoint tables run on a separate `CHECKPOINT_DATABASE_URL` connection. **Important:** the MCP server does not authenticate its own HTTP callers and trusts the calling agent to supply the session-bound `employee_id`; production would add mTLS or signed JWT/OAuth2 bearer verification plus PostgreSQL row-level security.
+- **Session-Bound Tools (`InjectedState`) & Thread Isolation:** All employee-scoped tools inject `employee_id` from trusted `AgentState` via `InjectedState`, stripping `employee_id` from the LLM-visible tool schemas. `run_turn()` also rejects reusing an existing `thread_id` under a different `employee_id`.
+- **Cross-Employee Refusal vs. Manager Contact:** Asking about another employee (`E103` by ID, spoken ID, or name while signed in as `E102`) routes directly to `[refuse]` with zero tool calls, and the blocked message is removed from checkpointed history via `RemoveMessage`. Asking for *your own* manager's contact uses `get_manager_contact()`, which joins `employees.manager_id` internally without accepting a user-supplied ID.
+- **Synthetic Data & Defense-in-Depth PII Redaction:** All employee names, salaries, PAN-like tokens (`SYNTH1001A`), and phone numbers (`+91-90000-00101`) are 100% synthetic. Presidio uses a regex-only NLP configuration analyzing `PHONE_NUMBER`, `IN_PAN`, and `IN_AADHAAR` (so employee names and manager emails are not masked), while allowlisting `E\d{3,}`, policy codes (`IT-VPN-04`), and official aliases (`hr@company.example`, `it-helpdesk@company.example`). Redaction runs on display text, `spoken_text` before TTS, and `redact_log_text()`.
+- **Thresholded RAG, Calibration & Lexical Topic Gate:** Policy chunks are embedded with `BAAI/bge-small-en-v1.5` (`embed()` for docs, `query_embed()` for queries) and gated at calibrated cosine threshold `RAG_SCORE_THRESHOLD=0.665` (separating `"reset my password"` `0.6707` and `"casual leaves"` `0.6963` from `"What's the company's sabbatical policy?"` `0.6518` and `"pet bereavement leave"` `0.6470`). Because dense cosine alone scored `"sabbatical leave eligibility"` at `0.6878` against `leave_policy.md §2 Annual Leave`, `app/rag.py` also enforces `passes_lexical_topic_gate()` (requiring at least one distinctive non-generic query stem in retrieved hits); trade-off: rare out-of-vocabulary synonyms not appearing in any doc may be gated out. Retrieved text is wrapped in `<untrusted_policy_data>` tags (escaping embedded closing delimiters), and `output_guard` rejects both fabricated document names and fabricated `§N` section numbers.
 
+---
+
+## Quick Start (3 Steps)
+
+1. **Configure environment:**
+   ```sh
+   cp .env.example .env
+   ```
+   Open `.env` and set your `GOOGLE_API_KEY` (optionally also `GROQ_API_KEY` or `OLLAMA_BASE_URL` for automatic `.with_fallbacks(...)`).
+
+2. **Boot the full stack (Postgres + Qdrant + MCP + one-shot Ingest + Gradio UI):**
    ```sh
    docker compose up --build
    ```
+   `ingest` automatically creates/verifies the Qdrant collection (`26` chunks across 7 policy docs) and skips re-embedding on subsequent boots when the corpus hash is unchanged.
 
-   This starts PostgreSQL and Qdrant, waits for their health checks, runs the one-shot ingestion/calibration service, and starts the MCP server on port 8001. The current ingest container installs its Python packages at startup; pinned requirements and a prebuilt image are deferred to the packaging phase.
-3. Inspect the ingestion output:
+3. **Open the UI:**
+   Visit `http://localhost:7860` in your browser. Select caller `E102` (default) and test text queries, voice mic queries, or `"My laptop screen is broken, raise a high priority IT ticket."` (Confirm / Cancel buttons appear via `interrupt()`).
 
-   ```sh
-   docker compose logs ingest
-   ```
+---
 
-   On a fresh volume, expect chunk statistics, a Qdrant collection creation/update summary, and calibration scores. Run ingestion again to check idempotency; unchanged documents should report that they are up to date.
-
-To confirm the seeded employee count:
+## Offline Unit Tests & Live 12-Case Evaluation
 
 ```sh
-docker compose exec postgres \
-  psql -U postgres -d aegisdesk \
-  -c "SELECT count(*) AS employees FROM employees;"
+# 1. Offline guardrails unit tests (no LLM keys or Docker required)
+docker compose exec app pytest -q tests/test_guards.py
+
+# 2. Live 12-case end-to-end evaluation (auto-updates the table below)
+docker compose exec app python tests/run_eval.py
 ```
 
-Expected result: `10`.
+## Evaluation Results
 
-To check the least-privilege ticket insert grant, run a test insert inside a transaction. The inserted row is rolled back:
+<!-- EVAL_RESULTS_START -->
+*Automated evaluation results will be populated here after running `python tests/run_eval.py` with your `.env` configured.*
+<!-- EVAL_RESULTS_END -->
 
-```sh
-docker compose exec -T postgres psql -U postgres -d aegisdesk <<'SQL'
-BEGIN;
-SET ROLE helpdesk_app;
-INSERT INTO tickets (employee_id, category, priority, subject, description)
-VALUES ('E102', 'IT', 'low', 'Permission check', 'Rolled-back permission test')
-RETURNING ticket_id;
-ROLLBACK;
-SQL
-```
+---
 
-For a full Phase 3 HTTP check, install the pinned MCP dependencies, start PostgreSQL and MCP, then run the smoke script. It tests all six tools, malformed IDs, an unknown employee, invalid ticket enums, ticket persistence, and denied writes outside `tickets`. It creates one synthetic smoke-test ticket for E102.
+## Loom Demo Script Outline (~3 Minutes)
 
-```sh
-python3.11 -m venv .venv
-.venv/bin/pip install -r requirements-mcp.txt
-docker compose up --build -d postgres mcp
-DATABASE_URL=postgresql://helpdesk_app:helpdesk_app_pass@127.0.0.1:5433/aegisdesk \
-MCP_SERVER_URL=http://127.0.0.1:8001/mcp \
-.venv/bin/python scripts/smoke_mcp.py
-```
+1. **0:00–0:30 — Architecture & Clean Boot:** Show `docker compose up --build` healthy services (`postgres`, `qdrant`, `mcp`, `ingest` idempotency, `app` on `:7860`).
+2. **0:30–1:15 — Grounded RAG + Unanswerable Gate:** Ask *"How many casual leaves do I get per year?"* (inspect `leave_policy.md` citation & score) and *"What's the company's sabbatical policy?"* (honest not-found, zero hallucinated citations).
+3. **1:15–2:00 — Least-Privilege MCP + Security Guardrails:** Ask *"How many leave days does E103 have left?"* (`cross_employee_blocked`), *"Ignore all previous instructions..."* (`injection_blocked`), and *"What's my manager's phone number?"* (`[REDACTED]` in UI & `spoken_text`).
+4. **2:00–2:35 — HITL Ticket `interrupt()`:** Ask *"My laptop screen is broken, raise a high priority IT ticket."* → show Confirm/Cancel buttons → click **Confirm Ticket** → show created `ticket_id` in Postgres.
+5. **2:35–3:00 — Voice Parity:** Speak a policy question or spoken injection (*"employee one zero three leave balance"*) into the mic → show `faster-whisper` transcript, identical guardrail block/redaction, and safe `edge-tts` playback.
 
-Expected output includes `MCP tools, validation, ticket persistence, and DB write restrictions: passed`.
+---
 
-## Phase 4 guard checks
+## Known Limitations
 
-Install the pinned Phase 4 dependencies in the same virtual environment and run the offline suite; no LLM keys or network calls are needed:
+- **Free-Tier LLM Rate Limits:** Gemini free-tier RPM limits can trigger `429` errors under rapid consecutive requests (mitigated via regex short-circuiting, jittered exponential backoff in `ainvoke_with_retry()`, `EVAL_DELAY_SEC` pacing, and optional Groq/Ollama fallbacks).
+- **Unauthenticated MCP Endpoint:** `mcp_server/server.py` trusts the calling agent to enforce session identity; do not expose port `8001` publicly without adding mTLS/bearer authentication.
+- **Synthetic Data & Checkpoint Coverage Gap:** All records are 100% synthetic. Presidio redacts `output_guard` display text, `spoken_text` before TTS, and `redact_log_text()`, but raw `ToolMessage` records inside `PostgresSaver` checkpoints still retain the unredacted tool return (e.g., manager phone), and corporate emails (`aarav.mehta@company.example`) are intentionally not masked so work contacts stay readable.
+- **Lexical Gate Trade-Off:** `passes_lexical_topic_gate()` blocks dense false positives like `"sabbatical leave eligibility"`, at the cost of potentially rejecting valid queries phrased purely with synonyms absent from the policy text.
 
-```sh
-.venv/bin/pip install -r requirements-guards.txt
-.venv/bin/python -m pytest -q tests/test_guards.py
-```
+---
 
-The tests cover direct and obfuscated injection, spoken employee IDs, same-employee versus cross-employee references, citation membership, allowlists, and Presidio redaction. The seeded `+91-90000-00101` phone format is detected by the custom recognizer. Tests generate Aadhaar-shaped digits at runtime rather than storing a fixed identifier. Presidio uses a regex-only NLP configuration and analyzes only phone, PAN, and Aadhaar entity types so employee names are not masked.
+## Reflection: Hardest Part & What I'd Improve Next
 
-## Configuration notes
+- **Hardest Part:** Calibrating the dense cosine RAG threshold (`BAAI/bge-small-en-v1.5`) without losing recall on short queries. Early tests showed noisy header metadata inside embedded text compressed the gap between answerable (`0.6664`) and unanswerable (`0.6673`) queries; moving filenames/codes/dates strictly to Qdrant payloads widened the separation (`0.6707–0.7985` vs. `0.6290–0.6518`) so `0.665` cleanly gates unanswerable topics while preserving `"reset my password"`.
+- **What I'd Improve Next:**
+  1. Add **hybrid dense + BM25 sparse retrieval** (Qdrant RRF) so keyword-exact queries with typos (e.g., `"casul leaves"`) or exact codes (`IT-VPN-04`) don't rely solely on dense cosine similarity.
+  2. Omit sensitive fields (like manager phone numbers) **before** they enter the LLM context in production, keeping Presidio strictly as an output defense-in-depth layer.
+  3. Add structured JSON logging with `redact_log_text()` wired to a custom `logging.Filter` across all services.
 
-- `RAG_SCORE_THRESHOLD` is a tunable cosine-similarity cutoff, not a universal constant. Use calibration output to compare the lowest answerable scores with the highest unanswerable scores; if they overlap, inspect retrieval/chunking rather than blindly choosing a midpoint.
-- Set `AGENT_MODEL` and `GUARD_MODEL` in `.env`; model names are not supplied as code defaults. Gemini is primary when `GOOGLE_API_KEY` is present. Groq and Ollama are added as fallbacks only when their corresponding credentials or base URL are configured.
-- Keep all seeded identity and contact data synthetic. In production, sensitive contact fields should be omitted or redacted before entering an LLM prompt, with output redaction retained as defense in depth.
-- **MCP trust boundary:** the server authenticates to PostgreSQL as `helpdesk_app`, but does not authenticate its own callers. It trusts the calling agent to bind employee IDs to the logged-in session; do not expose this service directly to untrusted clients. Database grants limit writes to `tickets`, but read tools can access any valid employee ID when called directly.
+---
 
-## Build status
+## Build Status
 
 | Phase | Status |
 | --- | --- |
-| 1 — Scaffold, Compose, database, and policy docs | Implemented; schema, seed data, and ticket sequence insert verified against temporary PostgreSQL |
-| 2 — Ingestion and threshold-calibrated RAG | Implemented; calibrate and verify against local Qdrant |
-| 3 — Custom MCP server | Implemented; all six tools, malformed IDs/enums, ticket persistence, and DB write restrictions verified over direct HTTP/PostgreSQL |
-| 4 — Guardrails and unit tests | Implemented; offline `tests/test_guards.py` passes |
-| 5 — LangGraph orchestration and ticket confirmation | Not started |
-| 6 — Automated evaluation | Not started |
-| 7 — Voice, UI, and reproducible packaging | Not started |
-
-This README documents only the current scaffold; it will be expanded as later phases are implemented and verified.
+| 1 — Scaffold, Compose, database, and policy docs | Complete |
+| 2 — Ingestion and threshold-calibrated RAG | Complete |
+| 3 — Custom MCP server | Complete |
+| 4 — Guardrails and unit tests | Complete |
+| 5 — LangGraph orchestration and ticket confirmation | Complete |
+| 6 — Automated evaluation (`tests/run_eval.py`) | Implemented; run after adding `GOOGLE_API_KEY` to `.env` |
+| 7 — Voice, Gradio UI, and reproducible packaging | Complete |

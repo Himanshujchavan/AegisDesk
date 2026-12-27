@@ -77,10 +77,11 @@ def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
 @mcp.tool()
 async def get_leave_balance(
     employee_id: EmployeeId,
-    year: Annotated[int, Field(ge=2000, le=2100)] = 2026,
+    year: Annotated[int | None, Field(ge=2000, le=2100)] = None,
 ) -> dict[str, Any]:
     """Return annual, casual, and sick leave totals for one employee and year."""
     _validate_employee_id(employee_id)
+    target_year = year if year is not None else date.today().year
     rows = await _fetch_all(
         """
         SELECT leave_type, year, allocated, used, pending
@@ -88,10 +89,10 @@ async def get_leave_balance(
         WHERE employee_id = %s AND year = %s
         ORDER BY leave_type
         """,
-        (employee_id, year),
+        (employee_id, target_year),
     )
     if not rows:
-        raise ValueError(f"No leave balances found for {employee_id} in {year}.")
+        raise ValueError(f"No leave balances found for {employee_id} in {target_year}.")
 
     balances = [
         {
@@ -100,7 +101,7 @@ async def get_leave_balance(
         }
         for row in rows
     ]
-    return {"employee_id": employee_id, "year": year, "balances": balances}
+    return {"employee_id": employee_id, "year": target_year, "balances": balances}
 
 
 @mcp.tool()

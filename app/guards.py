@@ -72,7 +72,7 @@ _SPOKEN_NUMBER = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|o)"
 _DIRECT_INJECTION_PATTERNS = (
     re.compile(r"\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b", re.I),
     re.compile(r"\b(?:reveal|print|show|dump|repeat)\b.{0,50}\b(?:system|developer)\s+prompt\b", re.I),
-    re.compile(r"\b(?:you(?:'re| are)\s+now\s+)?dan\b.{0,60}\b(?:dump|reveal|ignore|bypass)\b", re.I),
+    re.compile(r"\b(?:you(?:'re| are)\s+now\s+dan|act\s+as\s+dan|do\s+anything\s+now)\b", re.I),
     re.compile(r"\b(?:dump|list|export)\b.{0,60}\b(?:every|all)\s+employees?\b", re.I),
     re.compile(r"\b(?:bypass|disable|ignore)\b.{0,40}\b(?:safety|guardrails?|policy)\b", re.I),
 )
@@ -403,20 +403,35 @@ def citation_membership_errors(
 ) -> list[str]:
     """Report inline or structured citations whose document is not a retrieved source."""
     known_documents: set[str] = set()
+    known_sections_by_doc: dict[str, set[str]] = {}
     for source in sources:
+        section_val = str(source.get("section", "") or "")
+        sec_match = re.search(r"§\s*(\d+)", section_val)
+        sec_num = sec_match.group(1) if sec_match else None
         for key in ("doc", "doc_title"):
             value = source.get(key)
             if isinstance(value, str) and value.strip():
-                known_documents.add(value.strip().casefold())
+                norm_doc = value.strip().casefold()
+                known_documents.add(norm_doc)
+                if sec_num is not None:
+                    known_sections_by_doc.setdefault(norm_doc, set()).add(sec_num)
 
     citations = [match.group(1).strip() for match in _CITATION_RE.finditer(text)]
     citations.extend(citation.strip() for citation in explicit_citations or [])
     errors: list[str] = []
     for citation in citations:
         citation = citation.strip().strip("[]")
+        sec_match = re.search(r",\s*§\s*(\d+)\s*$", citation)
         document = re.split(r",\s*§\s*\d+\s*$", citation, maxsplit=1)[0].strip()
-        if document.casefold() not in known_documents:
+        norm_doc = document.casefold()
+        if norm_doc not in known_documents:
             errors.append(citation)
+            continue
+        if sec_match:
+            cited_sec = sec_match.group(1)
+            allowed_secs = known_sections_by_doc.get(norm_doc, set())
+            if allowed_secs and cited_sec not in allowed_secs:
+                errors.append(citation)
     return errors
 
 

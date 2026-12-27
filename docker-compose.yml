@@ -58,33 +58,61 @@ services:
     restart: unless-stopped
 
   ingest:
-    image: python:3.11-slim
+    build:
+      context: .
+      dockerfile: Dockerfile.app
     container_name: aegisdesk-ingest
-    working_dir: /app
     environment:
       QDRANT_URL: http://qdrant:6333
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-hr_it_policies}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
       RAG_SCORE_THRESHOLD: ${RAG_SCORE_THRESHOLD:-0.665}
       RAG_TOP_K: ${RAG_TOP_K:-4}
-      FASTEMBED_CACHE_PATH: /cache/fastembed
-    volumes:
-      - .:/app:ro
-      - fastembed_cache:/cache/fastembed
     depends_on:
       postgres:
         condition: service_healthy
       qdrant:
         condition: service_healthy
-    command:
-      - sh
-      - -c
-      - |
-        pip install --no-cache-dir -q fastembed qdrant-client==1.13.3 pydantic-settings &&
-        python scripts/ingest.py --stats --calibrate
+    command: ["python", "scripts/ingest.py", "--stats", "--calibrate"]
     restart: "no"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    container_name: aegisdesk-app
+    environment:
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      AGENT_MODEL: ${AGENT_MODEL:-gemini-2.5-flash}
+      GUARD_MODEL: ${GUARD_MODEL:-gemini-2.5-flash-lite}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://helpdesk_app:helpdesk_app_pass@postgres:5432/aegisdesk}
+      CHECKPOINT_DATABASE_URL: ${CHECKPOINT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/aegisdesk}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-hr_it_policies}
+      MCP_SERVER_URL: http://mcp:8001/mcp
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      RAG_SCORE_THRESHOLD: ${RAG_SCORE_THRESHOLD:-0.665}
+      RAG_TOP_K: ${RAG_TOP_K:-4}
+      EVAL_DELAY_SEC: ${EVAL_DELAY_SEC:-4.0}
+      WHISPER_MODEL: ${WHISPER_MODEL:-tiny}
+      TTS_VOICE: ${TTS_VOICE:-en-IN-NeerjaNeural}
+    ports:
+      - "7860:7860"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+      ingest:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
 volumes:
   postgres_data:
   qdrant_data:
-  fastembed_cache:
