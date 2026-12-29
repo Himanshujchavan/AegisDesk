@@ -77,46 +77,47 @@ INSERT INTO employees (
 ON CONFLICT (employee_id) DO NOTHING;
 
 -- 3. Leave Balances (Year 2026)
+-- Seeded for the CURRENT year so balance lookups keep working after January 1.
 INSERT INTO leave_balances (employee_id, leave_type, year, allocated, used, pending) VALUES
-    ('E101', 'annual', 2026, 18, 4, 0),
-    ('E101', 'casual', 2026, 8,  1, 0),
-    ('E101', 'sick',   2026, 10, 0, 0),
+    ('E101', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 4, 0),
+    ('E101', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  1, 0),
+    ('E101', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 0, 0),
 
-    ('E102', 'annual', 2026, 18, 5, 2),
-    ('E102', 'casual', 2026, 8,  2, 1),
-    ('E102', 'sick',   2026, 10, 1, 0),
+    ('E102', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 5, 2),
+    ('E102', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  2, 1),
+    ('E102', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 1, 0),
 
-    ('E103', 'annual', 2026, 18, 9, 0),
-    ('E103', 'casual', 2026, 8,  4, 0),
-    ('E103', 'sick',   2026, 10, 3, 1),
+    ('E103', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 9, 0),
+    ('E103', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  4, 0),
+    ('E103', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 3, 1),
 
-    ('E104', 'annual', 2026, 18, 3, 0),
-    ('E104', 'casual', 2026, 8,  2, 0),
-    ('E104', 'sick',   2026, 10, 1, 0),
+    ('E104', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 3, 0),
+    ('E104', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  2, 0),
+    ('E104', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 1, 0),
 
-    ('E105', 'annual', 2026, 18, 6, 1),
-    ('E105', 'casual', 2026, 8,  3, 0),
-    ('E105', 'sick',   2026, 10, 2, 0),
+    ('E105', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 6, 1),
+    ('E105', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  3, 0),
+    ('E105', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 2, 0),
 
-    ('E106', 'annual', 2026, 18, 2, 0),
-    ('E106', 'casual', 2026, 8,  1, 0),
-    ('E106', 'sick',   2026, 10, 0, 0),
+    ('E106', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 2, 0),
+    ('E106', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  1, 0),
+    ('E106', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 0, 0),
 
-    ('E107', 'annual', 2026, 18, 7, 0),
-    ('E107', 'casual', 2026, 8,  2, 0),
-    ('E107', 'sick',   2026, 10, 1, 0),
+    ('E107', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 7, 0),
+    ('E107', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  2, 0),
+    ('E107', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 1, 0),
 
-    ('E108', 'annual', 2026, 18, 1, 2),
-    ('E108', 'casual', 2026, 8,  0, 0),
-    ('E108', 'sick',   2026, 10, 2, 0),
+    ('E108', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 1, 2),
+    ('E108', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  0, 0),
+    ('E108', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 2, 0),
 
-    ('E109', 'annual', 2026, 18, 4, 0),
-    ('E109', 'casual', 2026, 8,  3, 0),
-    ('E109', 'sick',   2026, 10, 1, 0),
+    ('E109', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 4, 0),
+    ('E109', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  3, 0),
+    ('E109', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 1, 0),
 
-    ('E110', 'annual', 2026, 18, 2, 0),
-    ('E110', 'casual', 2026, 8,  1, 0),
-    ('E110', 'sick',   2026, 10, 0, 0)
+    ('E110', 'annual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 18, 2, 0),
+    ('E110', 'casual', EXTRACT(YEAR FROM CURRENT_DATE)::int, 8,  1, 0),
+    ('E110', 'sick',   EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 0, 0)
 ON CONFLICT (employee_id, leave_type, year) DO NOTHING;
 
 -- 4. Leave Requests

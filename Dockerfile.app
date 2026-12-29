@@ -9,18 +9,24 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# ffmpeg is only a safety net for unusual browser audio formats; faster-whisper decodes via PyAV.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
+# BuildKit cache mount: re-builds reuse downloaded wheels (big win on slow connections).
+# No spaCy language model is needed: Presidio runs with a regex-only (no-op) NLP engine.
 COPY requirements-app.txt .
-RUN pip install --no-cache-dir --timeout=120 --retries=5 -r requirements-app.txt && \
-    python -m spacy download en_core_web_lg
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --timeout=120 --retries=5 -r requirements-app.txt
 
-# Pre-bake BGE embedding model and tiny Whisper STT weights at build time
+# Pre-bake the embedding model and the Whisper weights so the first request is fast
+# and a fresh `docker compose up` needs no extra downloads.
+ARG WHISPER_MODEL=tiny
 RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')" && \
-    python -c "from faster_whisper import WhisperModel; WhisperModel('tiny', device='cpu', compute_type='int8')"
+    python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL}', device='cpu', compute_type='int8')"
 
+COPY pytest.ini .
 COPY app ./app
 COPY scripts ./scripts
 COPY data ./data

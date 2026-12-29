@@ -1,12 +1,18 @@
+# Runtime + test dependencies for the agent app (exact pins; verified to install together).
+# Regenerate with: pip freeze, then keep only the top-level packages below.
 langgraph==1.3.6
+langgraph-prebuilt==1.2.0
+langgraph-checkpoint==4.4.2
+langgraph-sdk==0.4.17
 langgraph-checkpoint-postgres==3.3.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.2.6
-langchain-core>=0.3.86,<2.0.0
-langchain-google-genai>=2.1.12
-langchain-groq>=0.3.8
-langchain-ollama>=0.3.10
+langchain-core==1.9.7
+langchain-google-genai==4.6.1
+langchain-groq==1.2.1
+langchain-ollama==1.2.0
 langchain-mcp-adapters==0.3.2
+mcp==1.30.0
 qdrant-client==1.13.3
 fastembed==0.10.0
 presidio-analyzer==2.2.366

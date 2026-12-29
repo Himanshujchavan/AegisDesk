@@ -18,7 +18,7 @@ PII_ALLOWLIST_PATTERNS = (
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", ".env.local"),  # later file wins
         env_file_encoding="utf-8",
         extra="ignore",
     )

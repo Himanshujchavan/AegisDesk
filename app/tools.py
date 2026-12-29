@@ -146,8 +146,8 @@ def build_agent_tools(mcp_tools_by_name: dict[str, BaseTool]) -> list[BaseTool]:
     ) -> str:
         """Create an HR or IT support ticket after human confirmation via interrupt()."""
         employee_id = _session_employee_id(state or {})
-        clean_subject = subject.strip()
-        clean_description = description.strip()
+        clean_subject = subject.strip()[:200]
+        clean_description = description.strip()[:4000]
         if not clean_subject or not clean_description:
             raise ValueError("Ticket subject and description must not be empty.")
 

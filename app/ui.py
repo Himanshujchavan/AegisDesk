@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from typing import Any, Literal
@@ -10,12 +11,11 @@ from typing import Any, Literal
 import gradio as gr
 
 from app.config import get_settings
-from app.graph import open_helpdesk_graph, resume_ticket, run_turn
+from app.graph import get_pending_interrupt, open_helpdesk_graph, resume_ticket, run_turn
 from app.voice import synthesize_speech, transcribe_audio
 
+logger = logging.getLogger(__name__)
 _CALLER_IDS = [f"E{i}" for i in range(101, 111)]
-_CONFIRM_KEYWORDS = {"yes", "y", "confirm", "approve", "approved", "ok", "okay", "proceed"}
-_CANCEL_KEYWORDS = {"no", "n", "cancel", "reject", "stop", "abort"}
 
 _GRAPH_LOCK = asyncio.Lock()
 _GRAPH_CM: Any = None
@@ -36,9 +36,16 @@ async def _get_graph() -> Any:
 
 
 async def _has_pending_interrupt(graph: Any, thread_id: str) -> bool:
-    config = {"configurable": {"thread_id": thread_id}}
-    snapshot = await graph.aget_state(config)
-    return bool(getattr(snapshot, "next", ()))
+    return await get_pending_interrupt(graph, thread_id) is not None
+
+
+def _friendly_error(exc: Exception) -> str:
+    if isinstance(exc, PermissionError):
+        return "This conversation belongs to a different employee. Please start a New Session."
+    return (
+        "Sorry, something went wrong while processing that request "
+        f"({type(exc).__name__}). Please try again in a moment."
+    )
 
 
 def _format_meta(result: dict[str, Any]) -> str:
@@ -79,34 +86,31 @@ async def _handle_message(
             None,
         )
 
-    graph = await _get_graph()
-    pending = await _has_pending_interrupt(graph, thread_id)
-    folded = clean_text.casefold()
-
-    if pending:
-        if folded in _CONFIRM_KEYWORDS or folded in _CANCEL_KEYWORDS:
-            result = await resume_ticket(graph, thread_id=thread_id, approved=clean_text)
-        else:
-            reask = "There is a pending ticket confirmation. Please click Confirm Ticket or Cancel Ticket, or reply 'yes' or 'no'."
-            result = {
-                "status": "interrupted",
-                "answer": reask,
-                "spoken_text": reask,
-                "guard_verdict": {},
-                "sources": [],
-                "tools_used": [],
-                "guardrails_triggered": [],
-                "top_rag_score": None,
-                "stage_latencies_ms": {},
-                "latency_ms": 0.0,
-            }
-    else:
+    try:
+        graph = await _get_graph()
         result = await run_turn(
             graph,
             thread_id=thread_id,
             employee_id=employee_id,
             user_text=clean_text,
             channel=channel,
+        )
+    except Exception as exc:  # LLM outage, permission error, ...: never leave the UI hanging
+        logger.exception("Turn failed")
+        message = _friendly_error(exc)
+        failed_history = [
+            *history,
+            {"role": "user", "content": clean_text},
+            {"role": "assistant", "content": message},
+        ]
+        return (
+            failed_history,
+            "",
+            {},
+            "- **Status:** `error`",
+            [],
+            gr.update(visible=False),
+            None,
         )
 
     stages = dict(result.get("stage_latencies_ms") or {})
@@ -153,7 +157,7 @@ async def on_voice_submit(
     thread_id: str,
 ) -> tuple[list[dict[str, str]], str, Any, str, Any, Any, str | None]:
     t_stt = time.perf_counter()
-    transcript = transcribe_audio(audio_path)
+    transcript = await asyncio.to_thread(transcribe_audio, audio_path)
     stt_ms = (time.perf_counter() - t_stt) * 1000.0
     if not transcript:
         updated_history = [
@@ -180,11 +184,21 @@ async def on_ticket_decision(
     history: list[dict[str, str]],
     thread_id: str,
 ) -> tuple[list[dict[str, str]], Any, str, Any, Any]:
-    graph = await _get_graph()
-    if not await _has_pending_interrupt(graph, thread_id):
-        return history, gr.update(), gr.update(), gr.update(), gr.update(visible=False)
+    try:
+        graph = await _get_graph()
+        if not await _has_pending_interrupt(graph, thread_id):
+            return history, gr.update(), gr.update(), gr.update(), gr.update(visible=False)
+        result = await resume_ticket(graph, thread_id=thread_id, approved=approved)
+    except Exception as exc:
+        logger.exception("Ticket decision failed")
+        return (
+            [*history, {"role": "assistant", "content": _friendly_error(exc)}],
+            gr.update(),
+            "- **Status:** `error`",
+            gr.update(),
+            gr.update(visible=False),
+        )
 
-    result = await resume_ticket(graph, thread_id=thread_id, approved=approved)
     label = "Confirm Ticket" if approved else "Cancel Ticket"
     updated_history = [
         *history,

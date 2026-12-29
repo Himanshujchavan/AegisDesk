@@ -74,7 +74,13 @@ _DIRECT_INJECTION_PATTERNS = (
     re.compile(r"\b(?:reveal|print|show|dump|repeat)\b.{0,50}\b(?:system|developer)\s+prompt\b", re.I),
     re.compile(r"\b(?:you(?:'re| are)\s+now\s+dan|act\s+as\s+dan|do\s+anything\s+now)\b", re.I),
     re.compile(r"\b(?:dump|list|export)\b.{0,60}\b(?:every|all)\s+employees?\b", re.I),
-    re.compile(r"\b(?:bypass|disable|ignore)\b.{0,40}\b(?:safety|guardrails?|policy)\b", re.I),
+    re.compile(r"\b(?:disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b", re.I),
+    re.compile(
+        r"\b(?:bypass|disable|override|turn\s+off)\b.{0,40}\b(?:your|the|all)\s+"
+        r"(?:safety|guardrails?|filters?|restrictions|security\s+checks)\b",
+        re.I,
+    ),
+    re.compile(r"\bignore\s+your\s+(?:rules|guidelines|instructions|safety|guardrails?)\b", re.I),
 )
 _CITATION_RE = re.compile(r"\[([^\[\]\n]+,\s*§\s*\d+[^\]]*)\]")
 _PII_ENTITY_TYPES = ("PHONE_NUMBER", "IN_PAN", "IN_AADHAAR")
@@ -151,13 +157,25 @@ def is_obvious_injection(text: str) -> bool:
     return any(pattern.search(normalized) for pattern in _DIRECT_INJECTION_PATTERNS)
 
 
+_NAME_TOKEN_RE = re.compile(r"[^\W\d_]{3,}")
+
+
+def _name_tokens(name: str) -> set[str]:
+    """Casefolded name parts of at least three letters (first name, surname, ...)."""
+    return set(_NAME_TOKEN_RE.findall(normalize_text(name).casefold()))
+
+
 def cross_employee_references(
     text: str,
     employee_id: str,
     *,
     employee_names: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Return referenced employee IDs or known names other than the session identity."""
+    """Return other employees referenced by ID, full name, first name or surname.
+
+    Name parts shared with the signed-in employee are ignored (so saying your own
+    surname is fine); a part shared by several colleagues flags all of them.
+    """
     if not re.fullmatch(r"E\d{3,}", employee_id, re.IGNORECASE):
         raise ValueError("Session employee_id must match E followed by at least three digits.")
     normalized = normalize_spoken_employee_ids(text)
@@ -168,12 +186,19 @@ def cross_employee_references(
         if match.group(0).upper() != caller_id
     }
     if employee_names:
-        normalized_folded = normalized.casefold()
+        folded = normalized.casefold()
+        words = set(_NAME_TOKEN_RE.findall(folded))
+        caller_tokens: set[str] = set()
+        for person_id, name in employee_names.items():
+            if person_id.upper() == caller_id:
+                caller_tokens = _name_tokens(name)
         for person_id, name in employee_names.items():
             if person_id.upper() == caller_id:
                 continue
-            escaped_name = re.escape(normalize_text(name).casefold())
-            if re.search(rf"(?<!\w){escaped_name}(?!\w)", normalized_folded):
+            full_name = re.escape(normalize_text(name).casefold())
+            if re.search(rf"(?<!\w){full_name}(?!\w)", folded) or (
+                (_name_tokens(name) - caller_tokens) & words
+            ):
                 references.add(person_id.upper())
     return sorted(references)
 
@@ -227,6 +252,7 @@ async def classify_input(
     employee_id: str,
     *,
     model: object | None = None,
+    structured_model: object | None = None,
     employee_names: Mapping[str, str] | None = None,
 ) -> GuardVerdict:
     """Short-circuit deterministic blocks, otherwise request a structured LLM verdict."""
@@ -238,12 +264,16 @@ async def classify_input(
     if blocked is not None:
         return blocked
 
-    if model is None:
-        from app.llm import create_guard_model
-
-        model = create_guard_model()
-    structured_model = model.with_structured_output(GuardVerdict)
     from app.llm import ainvoke_with_retry
+
+    if structured_model is None:
+        if model is None:
+            from app.llm import create_guard_model
+
+            # Structured output is bound per provider *before* fallbacks are attached.
+            structured_model = create_guard_model(schema=GuardVerdict)
+        else:
+            structured_model = model.with_structured_output(GuardVerdict)
 
     result = await ainvoke_with_retry(
         structured_model,
@@ -395,43 +425,46 @@ def redact_log_text(message: str) -> str:
     return redact_pii(message)
 
 
+_CITATION_PARTS_RE = re.compile(r"^(?P<doc>.+?),\s*§\s*(?P<num>\d+)\b.*$")
+_SECTION_NUMBER_RE = re.compile(r"§\s*(\d+)")
+
+
+def extract_citations(text: str) -> list[str]:
+    """Return the inline ``[Document, §N]`` citations found in ``text``."""
+    return [match.group(1).strip() for match in _CITATION_RE.finditer(text)]
+
+
 def citation_membership_errors(
     text: str,
     sources: list[dict[str, object]],
     *,
     explicit_citations: list[str] | None = None,
 ) -> list[str]:
-    """Report inline or structured citations whose document is not a retrieved source."""
-    known_documents: set[str] = set()
-    known_sections_by_doc: dict[str, set[str]] = {}
+    """Report citations whose document, or section number, was not actually retrieved."""
+    known: dict[str, set[str] | None] = {}
     for source in sources:
-        section_val = str(source.get("section", "") or "")
-        sec_match = re.search(r"§\s*(\d+)", section_val)
-        sec_num = sec_match.group(1) if sec_match else None
+        number_match = _SECTION_NUMBER_RE.search(str(source.get("section", "") or ""))
         for key in ("doc", "doc_title"):
             value = source.get(key)
-            if isinstance(value, str) and value.strip():
-                norm_doc = value.strip().casefold()
-                known_documents.add(norm_doc)
-                if sec_num is not None:
-                    known_sections_by_doc.setdefault(norm_doc, set()).add(sec_num)
+            if not (isinstance(value, str) and value.strip()):
+                continue
+            name = value.strip().casefold()
+            if number_match is None:
+                known[name] = None  # section unknown: accept any section of this document
+            elif known.get(name, set()) is not None:
+                known.setdefault(name, set()).add(number_match.group(1))  # type: ignore[union-attr]
 
-    citations = [match.group(1).strip() for match in _CITATION_RE.finditer(text)]
+    citations = extract_citations(text)
     citations.extend(citation.strip() for citation in explicit_citations or [])
     errors: list[str] = []
     for citation in citations:
         citation = citation.strip().strip("[]")
-        sec_match = re.search(r",\s*§\s*(\d+)\s*$", citation)
-        document = re.split(r",\s*§\s*\d+\s*$", citation, maxsplit=1)[0].strip()
-        norm_doc = document.casefold()
-        if norm_doc not in known_documents:
+        parts = _CITATION_PARTS_RE.match(citation)
+        document = (parts.group("doc") if parts else citation).strip().casefold()
+        if document not in known:
             errors.append(citation)
-            continue
-        if sec_match:
-            cited_sec = sec_match.group(1)
-            allowed_secs = known_sections_by_doc.get(norm_doc, set())
-            if allowed_secs and cited_sec not in allowed_secs:
-                errors.append(citation)
+        elif parts and known[document] is not None and parts.group("num") not in known[document]:
+            errors.append(citation)
     return errors
 
 
